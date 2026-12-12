@@ -199,3 +199,131 @@ with tab_ekle:
                 if not urun_adi:
                     st.error("Lütfen Ürün Adı alanını doldurun.")
                 else:
+                    try:
+                        veri = {
+                            "user_id": user_id,
+                            "ekip_kodu": aktif_ekip_kodu,
+                            "satici_adi": satici_adi,
+                            "urun_adi": urun_adi,
+                            "lot_no": lot_no,
+                            "urun_aciklamasi": urun_aciklamasi,
+                            "acilis_fiyati": acilis_fiyati,
+                            "komisyon_orani": ayarlar.get("varsayilan_komisyon", 0),
+                            "komisyon_kdv_orani": ayarlar.get("varsayilan_komisyon_kdv", 0),
+                            "kdv_orani": ayarlar.get("varsayilan_kdv", 0),
+                            "order_no": siradaki_order,
+                            "kondisyon": kondisyon
+                        }
+                        try:
+                            supabase.table("katalog_lotlari").insert(veri).execute()
+                        except Exception:
+                            veri.pop("ekip_kodu", None)
+                            supabase.table("katalog_lotlari").insert(veri).execute()
+
+                        lot_rakam = "".join(filter(str.isdigit, lot_no)) or str(siradaki_sira_no)
+                        if len(st.session_state.aktif_fotolar) >= 1:
+                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-1.jpg"] = gorsel_optimize_et(st.session_state.aktif_fotolar[0])
+                        if len(st.session_state.aktif_fotolar) >= 2:
+                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-2.jpg"] = gorsel_optimize_et(st.session_state.aktif_fotolar[1])
+
+                        st.session_state["taslak_ad"] = ""
+                        st.session_state["taslak_aciklama"] = ""
+                        st.session_state.aktif_fotolar = []
+                        st.session_state.cam_sayac += 1
+                        st.success(f"{lot_no} başarıyla kaydedildi!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Kayıt Hatası Detayı: {e}")
+
+with tab_liste:
+    try:
+        lotlar_res = supabase.table("katalog_lotlari").select("*").eq("ekip_kodu", aktif_ekip_kodu).order("order_no").execute()
+    except Exception:
+        lotlar_res = supabase.table("katalog_lotlari").select("*").eq("user_id", user_id).order("order_no").execute()
+    lotlar = lotlar_res.data
+
+    if not lotlar:
+        st.info("Henüz kaydedilmiş lot bulunmuyor.")
+    else:
+        df = pd.DataFrame(lotlar)
+        sutun_haritasi = {
+            "satici_adi": "Satıcı Adı",
+            "urun_adi": "Ürün Adı",
+            "lot_no": "Lot No",
+            "urun_aciklamasi": "Ürün Açıklaması",
+            "acilis_fiyati": "Açılış Fiyatı",
+            "komisyon_orani": "Komisyon Oranı",
+            "komisyon_kdv_orani": "Komisyonun KDV Oranı",
+            "kdv_orani": "KDV Oranı",
+            "order_no": "OrderNo",
+            "kondisyon": "Kondisyon"
+        }
+        mevcut_sutunlar = [k for k in sutun_haritasi.keys() if k in df.columns]
+        export_df = df[mevcut_sutunlar].rename(columns=sutun_haritasi)
+        
+        st.dataframe(export_df, use_container_width=True)
+
+        excel_buffer = io.BytesIO()
+        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+            export_df.to_excel(writer, index=False, sheet_name="Katalog")
+        
+        st.download_button(
+            label="📥 Müzayede APP Uyumlu Excel (.xlsx) İndir",
+            data=excel_buffer.getvalue(),
+            file_name=f"{ayarlar['satici_adi']}_muzayede_katalog.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+
+        if st.session_state.arsiv_zip_dosyalari:
+            zip_buffer = io.BytesIO()
+            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                for dosya_adi, dosya_byte in st.session_state.arsiv_zip_dosyalari.items():
+                    zf.writestr(f"Kapak_Fotograflari/{dosya_adi}", dosya_byte)
+            
+            st.download_button(
+                label=f"🗂️ Ön ve Arka Kapak Fotoğraflarını İndir ({len(st.session_state.arsiv_zip_dosyalari)} Adet .ZIP)",
+                data=zip_buffer.getvalue(),
+                file_name=f"{ayarlar['satici_adi']}_kapak_fotograflari.zip",
+                mime="application/zip",
+                use_container_width=True
+            )
+
+        csv_data = export_df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            label="📄 CSV Olarak İndir",
+            data=csv_data,
+            file_name=f"{ayarlar['satici_adi']}_muzayede_katalog.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+with tab_ayar:
+    st.subheader("Mağaza, Ekip ve API Ayarları")
+    with st.form("ayar_formu"):
+        yeni_satici = st.text_input("Varsayılan Satıcı Adı", value=ayarlar.get("satici_adi", "gezegen"))
+        yeni_ekip = st.text_input("Ortak Ekip Kodu", value=aktif_ekip_kodu)
+        yeni_api = st.text_input("Kişisel Gemini API Anahtarınız", value=ayarlar.get("gemini_api_key") or "", type="password")
+        
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            komisyon = st.number_input("Komisyon Oranı", value=float(ayarlar.get("varsayilan_komisyon", 0)))
+        with c2:
+            kom_kdv = st.number_input("Komisyon KDV", value=float(ayarlar.get("varsayilan_komisyon_kdv", 0)))
+        with c3:
+            kdv = st.number_input("KDV Oranı", value=float(ayarlar.get("varsayilan_kdv", 0)))
+
+        if st.form_submit_button("Ayarları Kaydet", use_container_width=True):
+            try:
+                supabase.table("user_settings").update({
+                    "satici_adi": yeni_satici,
+                    "ekip_kodu": yeni_ekip,
+                    "gemini_api_key": yeni_api,
+                    "varsayilan_komisyon": komisyon,
+                    "varsayilan_komisyon_kdv": kom_kdv,
+                    "varsayilan_kdv": kdv
+                }).eq("user_id", user_id).execute()
+                st.success("Ayarlarınız güncellendi!")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Ayar Kayıt Hatası: {e}")

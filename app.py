@@ -40,12 +40,8 @@ if "user" not in st.session_state:
     st.session_state.user = None
 if "aktif_fotolar" not in st.session_state:
     st.session_state.aktif_fotolar = []
-if "arsiv_zip_dosyalari" not in st.session_state:
-    st.session_state.arsiv_zip_dosyalari = {}
 if "cam_sayac" not in st.session_state:
     st.session_state.cam_sayac = 0
-if "indirme_hazir_mi" not in st.session_state:
-    st.session_state.indirme_hazir_mi = False
 
 def gorsel_yuksek_kalite_isle(img: Image.Image) -> bytes:
     img = ImageOps.exif_transpose(img)
@@ -63,7 +59,7 @@ def ai_icin_kucult(img: Image.Image) -> Image.Image:
         kopya.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     return kopya
 
-# --- URL ÜZERİNDEN KALICI OTURUM (BENİ HATIRLA) ---
+# --- KALICI OTURUM (BENİ HATIRLA) ---
 if not st.session_state.user:
     url_refresh = st.query_params.get("rt")
     if url_refresh:
@@ -153,28 +149,31 @@ with tab_ekle:
         
         kaynak = st.radio(
             "Çekim Modu", 
-            ["📷 Arka Kamera (Yüksek Çözünürlük - Önerilen)", "🖥️ Hızlı Tarayıcı Kamerası"], 
+            ["📷 Arka Kamera (Tek Dokunuş - Yüksek Çözünürlük)", "🖥️ Tarayıcı Kamerası"], 
             horizontal=True
         )
         
-        if kaynak == "📷 Arka Kamera (Yüksek Çözünürlük - Önerilen)":
-            st.caption("iPhone'un kendi arka kamerasını açar ve tam çözünürlüklü fotoğraf çeker. Sırayla çekip ekleyin:")
-            adim_etiketleri = ["1. Ön Kapak Çek", "2. Arka Kapak Çek", "3. Künye Sayfası Çek", "4. İç Sayfa / İmza Çek"]
-            aktif_adim = adim_etiketleri[len(st.session_state.aktif_fotolar)] if len(st.session_state.aktif_fotolar) < 4 else "Ek Fotoğraf Çek"
+        if kaynak == "📷 Arka Kamera (Tek Dokunuş - Yüksek Çözünürlük)":
+            adim_etiketleri = [
+                f"1. Fotoğraf: ÖN KAPAK Çek ({siradaki_sira_no}-1.jpg olacak)", 
+                f"2. Fotoğraf: ARKA KAPAK Çek ({siradaki_sira_no}-2.jpg olacak)", 
+                "3. Fotoğraf: KÜNYE Sayfası Çek (Sadece AI okuyacak)", 
+                "4. Fotoğraf: İÇ SAYFA / İMZA Çek (Sadece AI okuyacak)"
+            ]
+            aktif_adim = adim_etiketleri[len(st.session_state.aktif_fotolar)] if len(st.session_state.aktif_fotolar) < 4 else "Ek Fotoğraf Çek (Sadece AI okuyacak)"
             
+            st.markdown(f"**Şu Anki Adım:** `{aktif_adim}`")
             dosya = st.file_uploader(
-                f"📸 {aktif_adim} (veya Galeriden Seç)", 
+                "📸 Kamerayı Aç ve Fotoğraf Çek", 
                 type=["jpg", "jpeg", "png", "webp", "heic"], 
-                accept_multiple_files=True,
+                accept_multiple_files=False,
                 key=f"hd_cam_{st.session_state.cam_sayac}"
             )
             if dosya:
-                for d in dosya:
-                    st.session_state.aktif_fotolar.append(Image.open(d))
+                st.session_state.aktif_fotolar.append(Image.open(dosya))
                 st.session_state.cam_sayac += 1
                 st.rerun()
         else:
-            st.caption("Tarayıcı kamerası açılırsa sağ alttaki kamera çevirme simgesinden arka kameraya geçebilirsiniz.")
             foto = st.camera_input(f"Fotoğraf Çek ({len(st.session_state.aktif_fotolar)} / 4 eklendi)", key=f"web_cam_{st.session_state.cam_sayac}")
             if foto:
                 if st.button("➕ Bu Fotoğrafı Lota Ekle", use_container_width=True):
@@ -183,22 +182,26 @@ with tab_ekle:
                     st.rerun()
 
         if st.session_state.aktif_fotolar:
-            st.markdown(f"**Bu Lot İçin Eklenen Fotoğraflar ({len(st.session_state.aktif_fotolar)} Adet):**")
-            etiketler = ["1-1 (Ön Kapak)", "1-2 (Arka Kapak)", "3. Künye", "4. İç/İmza"]
+            st.markdown(f"**Bu Lot İçin Çekilen Fotoğraflar ({len(st.session_state.aktif_fotolar)} Adet):**")
+            etiketler = [
+                f"{siradaki_sira_no}-1 (Ön Kapak)", 
+                f"{siradaki_sira_no}-2 (Arka Kapak)", 
+                "3. Künye (AI)", 
+                "4. İç/İmza (AI)"
+            ]
             cols = st.columns(min(len(st.session_state.aktif_fotolar), 4))
             for idx, img in enumerate(st.session_state.aktif_fotolar):
                 with cols[idx % 4]:
-                    etiket = etiketler[idx] if idx < len(etiketler) else f"{idx+1}. Foto"
+                    etiket = etiketler[idx] if idx < len(etiketler) else f"{idx+1}. Foto (AI)"
                     st.image(img, caption=etiket, use_container_width=True)
             
-            # Kapak seçimi kontrolü (Yanlış sırayla çekildiyse bile doğru fotoğrafı seçebilme)
             foto_secenekleri = [f"{i+1}. Fotoğraf ({etiketler[i] if i < len(etiketler) else 'Ek'})" for i in range(len(st.session_state.aktif_fotolar))]
             c_kapak1, c_kapak2 = st.columns(2)
             with c_kapak1:
-                on_kapak_idx = st.selectbox("Ön Kapak (1-1.jpg) Hangisi?", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=0)
+                on_kapak_idx = st.selectbox(f"Ön Kapak ({siradaki_sira_no}-1.jpg)", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=0)
             with c_kapak2:
                 varsayilan_arka = 1 if len(foto_secenekleri) > 1 else 0
-                arka_kapak_idx = st.selectbox("Arka Kapak (1-2.jpg) Hangisi?", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=varsayilan_arka)
+                arka_kapak_idx = st.selectbox(f"Arka Kapak ({siradaki_sira_no}-2.jpg)", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=varsayilan_arka)
 
             c_sil, c_ai = st.columns([1, 2])
             with c_sil:
@@ -236,7 +239,7 @@ with tab_ekle:
             with c2:
                 kondisyon = st.selectbox("Kondisyon", ["A", "B", "C", "D"], index=0)
 
-            kaydet = st.form_submit_button("✅ Kataloğa Kaydet ve Kapakları Arşivle", use_container_width=True)
+            kaydet = st.form_submit_button("✅ Kataloğa Kaydet ve Kapakları Buluta Yükle", use_container_width=True)
             if kaydet:
                 if not urun_adi:
                     st.error("Lütfen Ürün Adı alanını doldurun.")
@@ -262,17 +265,30 @@ with tab_ekle:
                             veri.pop("ekip_kodu", None)
                             supabase.table("katalog_lotlari").insert(veri).execute()
 
+                        # Kapak fotoğraflarını kalıcı olarak Supabase Storage'a kaydet
                         lot_rakam = "".join(filter(str.isdigit, lot_no)) or str(siradaki_sira_no)
+                        klasor_adi = "".join(c for c in aktif_ekip_kodu if c.isalnum()) or str(user_id)
+                        
                         if len(st.session_state.aktif_fotolar) >= 1:
-                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-1.jpg"] = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[on_kapak_idx])
+                            f1_bytes = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[on_kapak_idx])
+                            supabase.storage.from_("kapak_fotograflari").upload(
+                                path=f"{klasor_adi}/{lot_rakam}-1.jpg",
+                                file=f1_bytes,
+                                file_options={"content-type": "image/jpeg", "upsert": "true"}
+                            )
                         if len(st.session_state.aktif_fotolar) >= 2:
-                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-2.jpg"] = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[arka_kapak_idx])
+                            f2_bytes = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[arka_kapak_idx])
+                            supabase.storage.from_("kapak_fotograflari").upload(
+                                path=f"{klasor_adi}/{lot_rakam}-2.jpg",
+                                file=f2_bytes,
+                                file_options={"content-type": "image/jpeg", "upsert": "true"}
+                            )
 
                         st.session_state["taslak_ad"] = ""
                         st.session_state["taslak_aciklama"] = ""
                         st.session_state.aktif_fotolar = []
                         st.session_state.cam_sayac += 1
-                        st.success(f"{lot_no} başarıyla kaydedildi!")
+                        st.success(f"{lot_no} ve kapak fotoğrafları ({lot_rakam}-1.jpg, {lot_rakam}-2.jpg) başarıyla kaydedildi!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Kayıt Hatası Detayı: {e}")
@@ -305,34 +321,50 @@ with tab_liste:
         
         st.dataframe(export_df, use_container_width=True)
 
-        st.info("💡 **iPhone İpucu:** Dosya indirdikten sonra ekran tam sayfa önizlemeye geçerse sağ üstteki **Bitti** yazısına dokunarak veya parmağınızı ekranın en sol kenarından sağa kaydırarak uygulamaya kolayca geri dönebilirsiniz.")
+        st.markdown("### 📤 Toplu Dışa Aktarma")
+        st.caption("Tüm işiniz bittiğinde tek seferde Excel tablonuzu ve bulutta biriken tüm kapak fotoğraflarını indirebilirsiniz.")
 
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             export_df.to_excel(writer, index=False, sheet_name="Katalog")
         
         st.download_button(
-            label="📥 Müzayede APP Uyumlu Excel (.xlsx) İndir",
+            label="📥 1. Müzayede APP Uyumlu Excel (.xlsx) İndir",
             data=excel_buffer.getvalue(),
             file_name=f"{ayarlar['satici_adi']}_muzayede_katalog.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-            on_click=lambda: st.session_state.update({"indirme_hazir_mi": True})
+            use_container_width=True
         )
 
-        if st.session_state.arsiv_zip_dosyalari:
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                for dosya_adi, dosya_byte in st.session_state.arsiv_zip_dosyalari.items():
-                    zf.writestr(f"Kapak_Fotograflari/{dosya_adi}", dosya_byte)
-            
+        # Buluttaki tüm fotoğrafları tek ZIP paketinde birleştirme
+        klasor_adi = "".join(c for c in aktif_ekip_kodu if c.isalnum()) or str(user_id)
+        if st.button("📦 2. Tüm Kapak Fotoğraflarını Tek ZIP Paketinde Hazırla", use_container_width=True):
+            with st.spinner("Buluttaki tüm yüksek çözünürlüklü kapak fotoğrafları paketleniyor..."):
+                try:
+                    dosya_listesi = supabase.storage.from_("kapak_fotograflari").list(klasor_adi)
+                    gecerli_dosyalar = [d["name"] for d in dosya_listesi if d.get("name", "").endswith(".jpg")]
+                    
+                    if not gecerli_dosyalar:
+                        st.warning("Bulutta henüz kaydedilmiş kapak fotoğrafı bulunamadı.")
+                    else:
+                        zip_buffer = io.BytesIO()
+                        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                            for d_adi in sorted(gecerli_dosyalar):
+                                img_bytes = supabase.storage.from_("kapak_fotograflari").download(f"{klasor_adi}/{d_adi}")
+                                zf.writestr(f"Kapak_Fotograflari/{d_adi}", img_bytes)
+                        st.session_state["hazir_zip_data"] = zip_buffer.getvalue()
+                        st.session_state["hazir_zip_sayi"] = len(gecerli_dosyalar)
+                except Exception as e:
+                    st.error(f"Fotoğraf Paketleme Hatası: {e}")
+
+        if st.session_state.get("hazir_zip_data"):
             st.download_button(
-                label=f"🗂️ Yüksek Çözünürlüklü Kapak Fotoğraflarını İndir ({len(st.session_state.arsiv_zip_dosyalari)} Adet .ZIP)",
-                data=zip_buffer.getvalue(),
-                file_name=f"{ayarlar['satici_adi']}_kapak_fotograflari.zip",
+                label=f"⬇️ Hazır! Tüm Kapakları İndir ({st.session_state['hazir_zip_sayi']} Fotoğraf - .ZIP)",
+                data=st.session_state["hazir_zip_data"],
+                file_name=f"{ayarlar['satici_adi']}_tum_kapaklar.zip",
                 mime="application/zip",
-                use_container_width=True,
-                on_click=lambda: st.session_state.update({"indirme_hazir_mi": True})
+                type="primary",
+                use_container_width=True
             )
 
         csv_data = export_df.to_csv(index=False).encode("utf-8-sig")
@@ -344,11 +376,7 @@ with tab_liste:
             use_container_width=True
         )
 
-        if st.session_state.indirme_hazir_mi:
-            st.success("✅ Dosya indirildi! Yeni lot eklemeye devam etmek için aşağıdaki butona dokunun:")
-            if st.button("⬅️ Yeni Lot Ekleme Ekranına Geri Dön", type="primary", use_container_width=True):
-                st.session_state.indirme_hazir_mi = False
-                st.rerun()
+        st.info("💡 **iPhone'da Geri Dönme İpucu:** ZIP dosyasını açtıktan sonra uygulamaya dönmek için ekranın sağ üstündeki **Bitti** yazısına dokunun veya parmağınızı ekranın en sol kenarından sağa kaydırın. Dilerseniz bu sayfayı bilgisayardan açıp ZIP dosyasını doğrudan masaüstünüze de indirebilirsiniz.")
 
 with tab_ayar:
     st.subheader("Mağaza, Ekip ve API Ayarları")

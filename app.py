@@ -3,7 +3,7 @@ import pandas as pd
 import io
 import json
 import zipfile
-from PIL import Image
+from PIL import Image, ImageOps
 from google import genai
 from google.genai import types
 from supabase import create_client, Client
@@ -44,16 +44,36 @@ if "arsiv_zip_dosyalari" not in st.session_state:
     st.session_state.arsiv_zip_dosyalari = {}
 if "cam_sayac" not in st.session_state:
     st.session_state.cam_sayac = 0
+if "indirme_hazir_mi" not in st.session_state:
+    st.session_state.indirme_hazir_mi = False
 
-def gorsel_optimize_et(img: Image.Image) -> bytes:
+def gorsel_yuksek_kalite_isle(img: Image.Image) -> bytes:
+    img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "P"):
         img = img.convert("RGB")
-    max_boyut = 1600
-    if max(img.size) > max_boyut:
-        img.thumbnail((max_boyut, max_boyut), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=88)
+    img.save(buf, format="JPEG", quality=98, subsampling=0)
     return buf.getvalue()
+
+def ai_icin_kucult(img: Image.Image) -> Image.Image:
+    kopya = ImageOps.exif_transpose(img).copy()
+    if kopya.mode in ("RGBA", "P"):
+        kopya = kopya.convert("RGB")
+    if max(kopya.size) > 1600:
+        kopya.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    return kopya
+
+# --- URL ÜZERİNDEN KALICI OTURUM (BENİ HATIRLA) ---
+if not st.session_state.user:
+    url_refresh = st.query_params.get("rt")
+    if url_refresh:
+        try:
+            res = supabase.auth.refresh_session(url_refresh)
+            if res and res.user and res.session:
+                st.session_state.user = res.user
+                st.query_params["rt"] = res.session.refresh_token
+        except Exception:
+            st.query_params.clear()
 
 def giris_ekrani():
     st.title("📚 Mezat Katalog Asistanı")
@@ -63,10 +83,13 @@ def giris_ekrani():
     with tab1:
         email = st.text_input("E-posta", key="login_email")
         password = st.text_input("Şifre", type="password", key="login_pass")
+        beni_hatirla = st.checkbox("Beni Hatırla (Oturumu açık tut)", value=True)
         if st.button("Giriş Yap", use_container_width=True):
             try:
                 res = supabase.auth.sign_in_with_password({"email": email, "password": password})
                 st.session_state.user = res.user
+                if beni_hatirla and res.session:
+                    st.query_params["rt"] = res.session.refresh_token
                 st.rerun()
             except Exception as e:
                 st.error(f"Giriş başarısız: {e}")
@@ -108,6 +131,7 @@ with col_cikis:
     if st.button("Çıkış"):
         supabase.auth.sign_out()
         st.session_state.user = None
+        st.query_params.clear()
         st.rerun()
 
 tab_ekle, tab_liste, tab_ayar = st.tabs(["➕ Yeni Lot Ekle", "📋 Katalog Listem", "⚙️ Ayarlar"])
@@ -126,27 +150,35 @@ with tab_ekle:
         siradaki_lot_no = f"Lot {siradaki_sira_no}"
 
         st.info(f"Sıradaki Kayıt: **{siradaki_lot_no}** (OrderNo: {siradaki_order})")
-        kaynak = st.radio("Görsel Kaynağı", ["📸 Kamerayla Çek (Arka Arkaya)", "🖼️ Galeriden Çoklu Seç"], horizontal=True)
         
-        if kaynak == "📸 Kamerayla Çek (Arka Arkaya)":
-            st.caption("Sırayla: **1. Ön Kapak**, **2. Arka Kapak**, **3. Künye**, **4. İç Sayfa/İmza** çekip havuza ekleyin.")
-            foto = st.camera_input(f"Fotoğraf Çek ({len(st.session_state.aktif_fotolar)} / 4 eklendi)", key=f"cam_{st.session_state.cam_sayac}")
+        kaynak = st.radio(
+            "Çekim Modu", 
+            ["📷 Arka Kamera (Yüksek Çözünürlük - Önerilen)", "🖥️ Hızlı Tarayıcı Kamerası"], 
+            horizontal=True
+        )
+        
+        if kaynak == "📷 Arka Kamera (Yüksek Çözünürlük - Önerilen)":
+            st.caption("iPhone'un kendi arka kamerasını açar ve tam çözünürlüklü fotoğraf çeker. Sırayla çekip ekleyin:")
+            adim_etiketleri = ["1. Ön Kapak Çek", "2. Arka Kapak Çek", "3. Künye Sayfası Çek", "4. İç Sayfa / İmza Çek"]
+            aktif_adim = adim_etiketleri[len(st.session_state.aktif_fotolar)] if len(st.session_state.aktif_fotolar) < 4 else "Ek Fotoğraf Çek"
+            
+            dosya = st.file_uploader(
+                f"📸 {aktif_adim} (veya Galeriden Seç)", 
+                type=["jpg", "jpeg", "png", "webp", "heic"], 
+                accept_multiple_files=True,
+                key=f"hd_cam_{st.session_state.cam_sayac}"
+            )
+            if dosya:
+                for d in dosya:
+                    st.session_state.aktif_fotolar.append(Image.open(d))
+                st.session_state.cam_sayac += 1
+                st.rerun()
+        else:
+            st.caption("Tarayıcı kamerası açılırsa sağ alttaki kamera çevirme simgesinden arka kameraya geçebilirsiniz.")
+            foto = st.camera_input(f"Fotoğraf Çek ({len(st.session_state.aktif_fotolar)} / 4 eklendi)", key=f"web_cam_{st.session_state.cam_sayac}")
             if foto:
                 if st.button("➕ Bu Fotoğrafı Lota Ekle", use_container_width=True):
                     st.session_state.aktif_fotolar.append(Image.open(foto))
-                    st.session_state.cam_sayac += 1
-                    st.rerun()
-        else:
-            dosyalar = st.file_uploader(
-                "Fotoğrafları sırayla seçin (1. Ön Kapak, 2. Arka Kapak, 3. Künye, 4. İç Sayfa)", 
-                type=["jpg", "jpeg", "png", "webp"], 
-                accept_multiple_files=True,
-                key=f"galeri_{st.session_state.cam_sayac}"
-            )
-            if dosyalar:
-                if st.button(f"➕ Seçilen {len(dosyalar)} Fotoğrafı Lota Ekle", use_container_width=True):
-                    for d in dosyalar:
-                        st.session_state.aktif_fotolar.append(Image.open(d))
                     st.session_state.cam_sayac += 1
                     st.rerun()
 
@@ -159,6 +191,15 @@ with tab_ekle:
                     etiket = etiketler[idx] if idx < len(etiketler) else f"{idx+1}. Foto"
                     st.image(img, caption=etiket, use_container_width=True)
             
+            # Kapak seçimi kontrolü (Yanlış sırayla çekildiyse bile doğru fotoğrafı seçebilme)
+            foto_secenekleri = [f"{i+1}. Fotoğraf ({etiketler[i] if i < len(etiketler) else 'Ek'})" for i in range(len(st.session_state.aktif_fotolar))]
+            c_kapak1, c_kapak2 = st.columns(2)
+            with c_kapak1:
+                on_kapak_idx = st.selectbox("Ön Kapak (1-1.jpg) Hangisi?", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=0)
+            with c_kapak2:
+                varsayilan_arka = 1 if len(foto_secenekleri) > 1 else 0
+                arka_kapak_idx = st.selectbox("Arka Kapak (1-2.jpg) Hangisi?", range(len(foto_secenekleri)), format_func=lambda x: foto_secenekleri[x], index=varsayilan_arka)
+
             c_sil, c_ai = st.columns([1, 2])
             with c_sil:
                 if st.button("🗑️ Fotoğrafları Temizle", use_container_width=True):
@@ -170,7 +211,8 @@ with tab_ekle:
                     with st.spinner("Tüm fotoğraflar inceleniyor ve katalog kurallarına göre yazılıyor..."):
                         try:
                             client = genai.Client(api_key=ayarlar["gemini_api_key"])
-                            icerik = st.session_state.aktif_fotolar + [KATALOG_PROMPT]
+                            ai_fotolar = [ai_icin_kucult(img) for img in st.session_state.aktif_fotolar]
+                            icerik = ai_fotolar + [KATALOG_PROMPT]
                             response = client.models.generate_content(
                                 model="gemini-2.5-flash",
                                 contents=icerik,
@@ -222,9 +264,9 @@ with tab_ekle:
 
                         lot_rakam = "".join(filter(str.isdigit, lot_no)) or str(siradaki_sira_no)
                         if len(st.session_state.aktif_fotolar) >= 1:
-                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-1.jpg"] = gorsel_optimize_et(st.session_state.aktif_fotolar[0])
+                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-1.jpg"] = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[on_kapak_idx])
                         if len(st.session_state.aktif_fotolar) >= 2:
-                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-2.jpg"] = gorsel_optimize_et(st.session_state.aktif_fotolar[1])
+                            st.session_state.arsiv_zip_dosyalari[f"{lot_rakam}-2.jpg"] = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[arka_kapak_idx])
 
                         st.session_state["taslak_ad"] = ""
                         st.session_state["taslak_aciklama"] = ""
@@ -263,6 +305,8 @@ with tab_liste:
         
         st.dataframe(export_df, use_container_width=True)
 
+        st.info("💡 **iPhone İpucu:** Dosya indirdikten sonra ekran tam sayfa önizlemeye geçerse sağ üstteki **Bitti** yazısına dokunarak veya parmağınızı ekranın en sol kenarından sağa kaydırarak uygulamaya kolayca geri dönebilirsiniz.")
+
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             export_df.to_excel(writer, index=False, sheet_name="Katalog")
@@ -272,7 +316,8 @@ with tab_liste:
             data=excel_buffer.getvalue(),
             file_name=f"{ayarlar['satici_adi']}_muzayede_katalog.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
+            use_container_width=True,
+            on_click=lambda: st.session_state.update({"indirme_hazir_mi": True})
         )
 
         if st.session_state.arsiv_zip_dosyalari:
@@ -282,11 +327,12 @@ with tab_liste:
                     zf.writestr(f"Kapak_Fotograflari/{dosya_adi}", dosya_byte)
             
             st.download_button(
-                label=f"🗂️ Ön ve Arka Kapak Fotoğraflarını İndir ({len(st.session_state.arsiv_zip_dosyalari)} Adet .ZIP)",
+                label=f"🗂️ Yüksek Çözünürlüklü Kapak Fotoğraflarını İndir ({len(st.session_state.arsiv_zip_dosyalari)} Adet .ZIP)",
                 data=zip_buffer.getvalue(),
                 file_name=f"{ayarlar['satici_adi']}_kapak_fotograflari.zip",
                 mime="application/zip",
-                use_container_width=True
+                use_container_width=True,
+                on_click=lambda: st.session_state.update({"indirme_hazir_mi": True})
             )
 
         csv_data = export_df.to_csv(index=False).encode("utf-8-sig")
@@ -297,6 +343,12 @@ with tab_liste:
             mime="text/csv",
             use_container_width=True
         )
+
+        if st.session_state.indirme_hazir_mi:
+            st.success("✅ Dosya indirildi! Yeni lot eklemeye devam etmek için aşağıdaki butona dokunun:")
+            if st.button("⬅️ Yeni Lot Ekleme Ekranına Geri Dön", type="primary", use_container_width=True):
+                st.session_state.indirme_hazir_mi = False
+                st.rerun()
 
 with tab_ayar:
     st.subheader("Mağaza, Ekip ve API Ayarları")

@@ -13,10 +13,15 @@ st.set_page_config(page_title="Gezegen Mezat Katalog", page_icon="📚", layout=
 
 SUPABASE_URL = st.secrets["SUPABASE_URL"]
 SUPABASE_KEY = st.secrets["SUPABASE_KEY"]
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+@st.cache_resource
+def get_supabase() -> Client:
+    return create_client(SUPABASE_URL, SUPABASE_KEY)
+
+supabase = get_supabase()
 
 KATALOG_PROMPT = """
-Sen deneyimli bir sahaf ve müzayede katalog uzmanısın. Sana verilen kitap/efemera fotoğraflarını incele ve aşağıdaki kurallara kesinlikle uyarak JSON formatında çıktı ver:
+Sen deneyimli bir sahaf ve müzayede katalog uzmanısın. Sana verilen kitap/efemera fotoğraflarını incele ve aşağıdaki kurallara KESİNLİKLE uyarak JSON formatında çıktı ver:
 
 1. ÜRÜN ADI (Başlık):
    - Kısa ve öz olmalı, gereksiz detaylar açıklamaya bırakılmalı.
@@ -24,9 +29,12 @@ Sen deneyimli bir sahaf ve müzayede katalog uzmanısın. Sana verilen kitap/efe
    - Kabin fotoğrafları için "kabine" yerine "Kabin Foto" terimini kullan.
    - Yabancı dildeki eserlerde başlığın Türkçe çevirisini veya alt başlığını parantez içinde belirt.
 
-2. ÜRÜN AÇIKLAMASI:
-   - Tek paragraf halinde düzenli künye ve özet sun: Yazar, Çevirmen/Editör, Yayınevi, Basım Yeri, Basım Yılı, Sayfa Sayısı, Ebat, Cilt/Dil bilgisi ve kısa içerik özeti.
-   - Sayfa sayılarında ek/roma rakamlı kısımları köşeli parantez içinde yaz (Örn: [31 + 1] sayfa veya 219 + [1] sayfa).
+2. ÜRÜN AÇIKLAMASI (Künye ve Özet Formatı):
+   - Açıklama KESİNLİKLE şu birebir kalıba ve sıraya uygun tek paragraf olmalıdır:
+     "Yazar Adı, Çevirmen/Hazırlayan (varsa), Yayınevi, Basım Yeri, Basım Yılı, Baskı Bilgisi (varsa, örn: Birinci Basım), Sayfa Sayısı, Ebat (cm), Cilt Tipi, Dil. Kısa ve sade içerik özeti."
+   - ÖRNEK ÇIKTI FORMATI:
+     "Erendiz Özbayoğlu, M. Kabalcı Yayınevi, İstanbul, 2024, Birinci Basım, 328 + [8] sayfa, 13.5 x 19.5 cm, karton kapaklı, Türkçe. Bu eser, Latin yazarlarının eserleri yanında diğer ulus yazarlarının Latin dilinde yazılmış eserlerinden derlenen deyim, atasözü ve özdeyişleri içermektedir."
+   - Sayfa sayılarında numarasız ek/roma rakamlı sayfaları mutlaka köşeli parantez içinde yaz (Örn: 328 + [8] sayfa veya [31 + 1] sayfa).
    - "Yüksek", "anıtsal", "zirvesi", "imkansız" gibi iddialı veya abartılı sıfatlar kullanma; sade ve gerçekçi bir dil kullan.
    - Fiziksel kusur veya kondisyon yorumu ("yıpranma", "aşınma", "bükülme", "iyi durumda" vb.) KESİNLİKLE YAZMA; kondisyon bilgisini kullanıcı kendi ekleyecek.
 
@@ -44,20 +52,22 @@ if "aktif_fotolar" not in st.session_state:
 if "cam_sayac" not in st.session_state:
     st.session_state.cam_sayac = 0
 
-def gorsel_yuksek_kalite_isle(img: Image.Image) -> bytes:
+def gorsel_hizli_yuksek_kalite(img: Image.Image) -> bytes:
     img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "P"):
         img = img.convert("RGB")
+    if max(img.size) > 2200:
+        img.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=98, subsampling=0)
+    img.save(buf, format="JPEG", quality=92, optimize=True)
     return buf.getvalue()
 
 def ai_icin_kucult(img: Image.Image) -> Image.Image:
     kopya = ImageOps.exif_transpose(img).copy()
     if kopya.mode in ("RGBA", "P"):
         kopya = kopya.convert("RGB")
-    if max(kopya.size) > 1600:
-        kopya.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    if max(kopya.size) > 1200:
+        kopya.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
     return kopya
 
 # --- KALICI OTURUM (BENİ HATIRLA) ---
@@ -115,11 +125,15 @@ if not st.session_state.user:
     st.stop()
 
 user_id = st.session_state.user.id
-ayar_res = supabase.table("user_settings").select("*").eq("user_id", user_id).execute()
-if not ayar_res.data:
-    supabase.table("user_settings").insert({"user_id": user_id, "ekip_kodu": str(user_id), "aktif_muzayede": "Mezat-1"}).execute()
+
+if "ayarlar_cache" not in st.session_state:
     ayar_res = supabase.table("user_settings").select("*").eq("user_id", user_id).execute()
-ayarlar = ayar_res.data[0]
+    if not ayar_res.data:
+        supabase.table("user_settings").insert({"user_id": user_id, "ekip_kodu": str(user_id), "aktif_muzayede": "Mezat-1"}).execute()
+        ayar_res = supabase.table("user_settings").select("*").eq("user_id", user_id).execute()
+    st.session_state.ayarlar_cache = ayar_res.data[0]
+
+ayarlar = st.session_state.ayarlar_cache
 aktif_ekip_kodu = ayarlar.get("ekip_kodu") or str(user_id)
 aktif_muzayede = ayarlar.get("aktif_muzayede") or "Mezat-1"
 
@@ -129,7 +143,7 @@ with col_baslik:
 with col_cikis:
     if st.button("Çıkış"):
         supabase.auth.sign_out()
-        st.session_state.user = None
+        st.session_state.clear()
         st.query_params.clear()
         st.rerun()
 
@@ -190,14 +204,18 @@ with tab_ekle:
                 key=f"hd_cam_{st.session_state.cam_sayac}"
             )
             if dosya:
-                st.session_state.aktif_fotolar.append(Image.open(dosya))
+                img_acilan = Image.open(dosya)
+                img_acilan.load()
+                st.session_state.aktif_fotolar.append(img_acilan)
                 st.session_state.cam_sayac += 1
                 st.rerun()
         else:
             foto = st.camera_input(f"Fotoğraf Çek ({len(st.session_state.aktif_fotolar)} / 4 eklendi)", key=f"web_cam_{st.session_state.cam_sayac}")
             if foto:
                 if st.button("➕ Bu Fotoğrafı Lota Ekle", use_container_width=True):
-                    st.session_state.aktif_fotolar.append(Image.open(foto))
+                    img_acilan = Image.open(foto)
+                    img_acilan.load()
+                    st.session_state.aktif_fotolar.append(img_acilan)
                     st.session_state.cam_sayac += 1
                     st.rerun()
 
@@ -231,7 +249,7 @@ with tab_ekle:
                     st.rerun()
             with c_ai:
                 if st.button("✨ Yapay Zeka ile Künye Üret", type="primary", use_container_width=True):
-                    with st.spinner("Tüm fotoğraflar inceleniyor ve katalog kurallarına göre yazılıyor..."):
+                    with st.spinner("Fotoğraflar inceleniyor ve Gezegen Mezat kalıbına göre yazılıyor..."):
                         try:
                             client = genai.Client(api_key=ayarlar["gemini_api_key"])
                             ai_fotolar = [ai_icin_kucult(img) for img in st.session_state.aktif_fotolar]
@@ -252,7 +270,7 @@ with tab_ekle:
             with c_ust1:
                 satici_adi = st.text_input("Satıcı Adı", value=ayarlar.get("satici_adi", "gezegen"))
             with c_ust2:
-                lot_sayisi_input = st.number_input("Lot Numarası (Atlamak için değiştirin)", min_value=1, value=varsayilan_sira_no, step=1)
+                lot_sayisi_input = st.number_input("Lot Numarası", min_value=1, value=varsayilan_sira_no, step=1)
                 
             urun_adi = st.text_input("Ürün Adı", value=st.session_state.get("taslak_ad", ""))
             urun_aciklamasi = st.text_area("Ürün Açıklaması (Kondisyonu ekleyebilirsiniz)", value=st.session_state.get("taslak_aciklama", ""), height=130)
@@ -268,59 +286,63 @@ with tab_ekle:
                 if not urun_adi:
                     st.error("Lütfen Ürün Adı alanını doldurun.")
                 else:
-                    try:
-                        secilen_lot_no = f"Lot {int(lot_sayisi_input)}"
-                        hesaplanan_order = max(varsayilan_order, int(lot_sayisi_input) - 1)
-                        
-                        veri = {
-                            "user_id": user_id,
-                            "ekip_kodu": aktif_ekip_kodu,
-                            "muzayede_adi": aktif_muzayede,
-                            "satici_adi": satici_adi,
-                            "urun_adi": urun_adi,
-                            "lot_no": secilen_lot_no,
-                            "urun_aciklamasi": urun_aciklamasi,
-                            "acilis_fiyati": acilis_fiyati,
-                            "komisyon_orani": ayarlar.get("varsayilan_komisyon", 0),
-                            "komisyon_kdv_orani": ayarlar.get("varsayilan_komisyon_kdv", 0),
-                            "kdv_orani": ayarlar.get("varsayilan_kdv", 0),
-                            "order_no": hesaplanan_order,
-                            "kondisyon": kondisyon
-                        }
+                    with st.spinner("Kaydediliyor ve kapaklar buluta yükleniyor..."):
                         try:
-                            supabase.table("katalog_lotlari").insert(veri).execute()
-                        except Exception:
-                            veri.pop("muzayede_adi", None)
-                            supabase.table("katalog_lotlari").insert(veri).execute()
+                            secilen_lot_no = f"Lot {int(lot_sayisi_input)}"
+                            hesaplanan_order = max(varsayilan_order, int(lot_sayisi_input) - 1)
+                            
+                            veri = {
+                                "user_id": user_id,
+                                "ekip_kodu": aktif_ekip_kodu,
+                                "muzayede_adi": aktif_muzayede,
+                                "satici_adi": satici_adi,
+                                "urun_adi": urun_adi,
+                                "lot_no": secilen_lot_no,
+                                "urun_aciklamasi": urun_aciklamasi,
+                                "acilis_fiyati": acilis_fiyati,
+                                "komisyon_orani": ayarlar.get("varsayilan_komisyon", 0),
+                                "komisyon_kdv_orani": ayarlar.get("varsayilan_komisyon_kdv", 0),
+                                "kdv_orani": ayarlar.get("varsayilan_kdv", 0),
+                                "order_no": hesaplanan_order,
+                                "kondisyon": kondisyon
+                            }
+                            try:
+                                supabase.table("katalog_lotlari").insert(veri).execute()
+                            except Exception:
+                                veri.pop("muzayede_adi", None)
+                                supabase.table("katalog_lotlari").insert(veri).execute()
 
-                        lot_rakam = str(int(lot_sayisi_input))
-                        temiz_ekip = "".join(c for c in aktif_ekip_kodu if c.isalnum()) or str(user_id)
-                        temiz_mezat = "".join(c for c in aktif_muzayede if c.isalnum()) or "Mezat1"
-                        klasor_yolu = f"{temiz_ekip}/{temiz_mezat}"
-                        
-                        if len(st.session_state.aktif_fotolar) >= 1:
-                            f1_bytes = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[on_kapak_idx])
-                            supabase.storage.from_("kapak_fotograflari").upload(
-                                path=f"{klasor_yolu}/{lot_rakam}-1.jpg",
-                                file=f1_bytes,
-                                file_options={"content-type": "image/jpeg", "upsert": "true"}
-                            )
-                        if len(st.session_state.aktif_fotolar) >= 2:
-                            f2_bytes = gorsel_yuksek_kalite_isle(st.session_state.aktif_fotolar[arka_kapak_idx])
-                            supabase.storage.from_("kapak_fotograflari").upload(
-                                path=f"{klasor_yolu}/{lot_rakam}-2.jpg",
-                                file=f2_bytes,
-                                file_options={"content-type": "image/jpeg", "upsert": "true"}
-                            )
+                            lot_rakam = str(int(lot_sayisi_input))
+                            temiz_ekip = "".join(c for c in aktif_ekip_kodu if c.isalnum()) or str(user_id)
+                            temiz_mezat = "".join(c for c in aktif_muzayede if c.isalnum()) or "Mezat1"
+                            klasor_yolu = f"{temiz_ekip}/{temiz_mezat}"
+                            
+                            yuklenenler = []
+                            if len(st.session_state.aktif_fotolar) >= 1:
+                                f1_bytes = gorsel_hizli_yuksek_kalite(st.session_state.aktif_fotolar[on_kapak_idx])
+                                supabase.storage.from_("kapak_fotograflari").upload(
+                                    path=f"{klasor_yolu}/{lot_rakam}-1.jpg",
+                                    file=f1_bytes,
+                                    file_options={"content-type": "image/jpeg", "upsert": "true"}
+                                )
+                                yuklenenler.append(f"{lot_rakam}-1.jpg")
+                            if len(st.session_state.aktif_fotolar) >= 2:
+                                f2_bytes = gorsel_hizli_yuksek_kalite(st.session_state.aktif_fotolar[arka_kapak_idx])
+                                supabase.storage.from_("kapak_fotograflari").upload(
+                                    path=f"{klasor_yolu}/{lot_rakam}-2.jpg",
+                                    file=f2_bytes,
+                                    file_options={"content-type": "image/jpeg", "upsert": "true"}
+                                )
+                                yuklenenler.append(f"{lot_rakam}-2.jpg")
 
-                        st.session_state["taslak_ad"] = ""
-                        st.session_state["taslak_aciklama"] = ""
-                        st.session_state.aktif_fotolar = []
-                        st.session_state.cam_sayac += 1
-                        st.success(f"{secilen_lot_no} ve kapakları ({lot_rakam}-1.jpg, {lot_rakam}-2.jpg) kaydedildi! Sıradaki otomatik Lot {int(lot_sayisi_input)+1} olacak.")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Kayıt Hatası Detayı: {e}")
+                            st.session_state["taslak_ad"] = ""
+                            st.session_state["taslak_aciklama"] = ""
+                            st.session_state.aktif_fotolar = []
+                            st.session_state.cam_sayac += 1
+                            st.success(f"{secilen_lot_no} ve kapakları ({', '.join(yuklenenler)}) buluta kaydedildi!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Kayıt Hatası Detayı: {e}")
 
 with tab_liste:
     lotlar = get_aktif_lotlar()
@@ -352,18 +374,27 @@ with tab_liste:
         temiz_mezat = "".join(c for c in aktif_muzayede if c.isalnum()) or "Mezat1"
         klasor_yolu = f"{temiz_ekip}/{temiz_mezat}"
 
+        # Buluttaki mevcut fotoğrafları göster
+        try:
+            mevcut_dosyalar = supabase.storage.from_("kapak_fotograflari").list(klasor_yolu)
+            bulut_jpgler = sorted(
+                [d["name"] for d in mevcut_dosyalar if d.get("name", "").endswith(".jpg")],
+                key=lambda x: (int(x.split("-")[0]) if x.split("-")[0].isdigit() else 9999, x)
+            )
+            st.caption(f"☁️ Bulut Arşivinde Hazır Bekleyen Kapak Fotoğrafı Sayısı: **{len(bulut_jpgler)} adet** ({', '.join(bulut_jpgler[:6])}{'...' if len(bulut_jpgler) > 6 else ''})")
+        except Exception as e:
+            bulut_jpgler = []
+            st.warning(f"Bulut klasörü okunamadı (SQL iznini çalıştırdığınızdan emin olun): {e}")
+
         if st.button("📦 1. Tüm Kapak Fotoğraflarını Tek ZIP Paketinde Hazırla", type="primary", use_container_width=True):
-            with st.spinner("Buluttaki tüm yüksek çözünürlüklü kapak fotoğrafları paketleniyor..."):
-                try:
-                    dosya_listesi = supabase.storage.from_("kapak_fotograflari").list(klasor_yolu)
-                    gecerli_dosyalar = [d["name"] for d in dosya_listesi if d.get("name", "").endswith(".jpg")]
-                    
-                    if not gecerli_dosyalar:
-                        st.warning("Bu müzayede klasöründe henüz kaydedilmiş fotoğraf bulunamadı.")
-                    else:
+            if not bulut_jpgler:
+                st.warning("Bulutta henüz kaydedilmiş kapak fotoğrafı bulunamadı. Yeni lot eklerken fotoğrafların yüklendiğinden emin olun.")
+            else:
+                with st.spinner(f"{len(bulut_jpgler)} adet fotoğraf paketleniyor..."):
+                    try:
                         zip_buffer = io.BytesIO()
                         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                            for d_adi in sorted(gecerli_dosyalar, key=lambda x: int(x.split("-")[0]) if x.split("-")[0].isdigit() else 9999):
+                            for d_adi in bulut_jpgler:
                                 img_bytes = supabase.storage.from_("kapak_fotograflari").download(f"{klasor_yolu}/{d_adi}")
                                 zf.writestr(f"Kapak_Fotograflari/{d_adi}", img_bytes)
                         
@@ -375,9 +406,9 @@ with tab_liste:
                         )
                         public_url = supabase.storage.from_("kapak_fotograflari").get_public_url(f"{klasor_yolu}/{zip_adi}")
                         st.session_state["zip_public_url"] = public_url
-                        st.session_state["hazir_zip_sayi"] = len(gecerli_dosyalar)
-                except Exception as e:
-                    st.error(f"Fotoğraf Paketleme Hatası: {e}")
+                        st.session_state["hazir_zip_sayi"] = len(bulut_jpgler)
+                    except Exception as e:
+                        st.error(f"Fotoğraf Paketleme Hatası: {e}")
 
         if st.session_state.get("zip_public_url"):
             st.success(f"✅ {st.session_state['hazir_zip_sayi']} adet yüksek çözünürlüklü kapak fotoğrafı tek ZIP dosyasında hazır!")
@@ -422,8 +453,9 @@ with tab_ayar:
             if yeni_mezat_adi.strip():
                 try:
                     supabase.table("user_settings").update({"aktif_muzayede": yeni_mezat_adi.strip()}).eq("user_id", user_id).execute()
+                    st.session_state.pop("ayarlar_cache", None)
                     st.session_state["zip_public_url"] = None
-                    st.success(f"Yeni müzayede ({yeni_mezat_adi}) başlatıldı! Eski kataloğunuz arşivde güvenle saklandı.")
+                    st.success(f"Yeni müzayede ({yeni_mezat_adi}) başlatıldı!")
                     st.rerun()
                 except Exception as e:
                     st.error(f"Müzayede değiştirme hatası: {e}")
@@ -436,13 +468,14 @@ with tab_ayar:
             if secilen_arsiv != aktif_muzayede:
                 if st.button(f"📂 '{secilen_arsiv}' Kataloğunu Aç"):
                     supabase.table("user_settings").update({"aktif_muzayede": secilen_arsiv}).eq("user_id", user_id).execute()
+                    st.session_state.pop("ayarlar_cache", None)
                     st.session_state["zip_public_url"] = None
                     st.rerun()
     except Exception:
         pass
 
-    with st.expander("🗑️ Eski Müzayede Fotoğraflarını / Verilerini Temizle (İsteğe Bağlı)"):
-        st.caption("Supabase ücretsiz planda 1 GB depolama alanı sunar (yaklaşık 2.500-3.000 yüksek çözünürlüklü fotoğrafa yeter). Yer açmak isterseniz sadece şu anki müzayedenin bulut fotoğraflarını silebilirsiniz:")
+    with st.expander("🗑️ Eski Müzayede Fotoğraflarını Temizle (İsteğe Bağlı)"):
+        st.caption("Yer açmak isterseniz sadece şu anki müzayedenin bulut fotoğraflarını silebilirsiniz:")
         if st.button("⚠️ Şu Anki Müzayedenin Bulut Fotoğraflarını Sil"):
             try:
                 temiz_ekip = "".join(c for c in aktif_ekip_kodu if c.isalnum()) or str(user_id)
@@ -482,6 +515,7 @@ with tab_ayar:
                     "varsayilan_komisyon_kdv": kom_kdv,
                     "varsayilan_kdv": kdv
                 }).eq("user_id", user_id).execute()
+                st.session_state.pop("ayarlar_cache", None)
                 st.success("Ayarlarınız güncellendi!")
                 st.rerun()
             except Exception as e:
